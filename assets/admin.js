@@ -396,15 +396,16 @@
   }
 
   function header() {
+    var ready = STATE === 'ready';
     var right = [
-      '<button type="button" class="wf-btn wf-btn-ghost wf-btn-sm" data-act="refresh">' +
-        icon('<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/>') + ' تحديث</button>',
-      '<button type="button" class="wf-btn wf-btn-primary wf-btn-sm" data-act="csv-attempts">' +
-        icon('<path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 20h16"/>') + ' تصدير CSV</button>',
+      (ready ? '<button type="button" class="wf-btn wf-btn-ghost wf-btn-sm" data-act="refresh">' +
+        icon('<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/>') + ' تحديث</button>' : ''),
+      (ready ? '<button type="button" class="wf-btn wf-btn-primary wf-btn-sm" data-act="csv-attempts">' +
+        icon('<path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 20h16"/>') + ' تصدير CSV</button>' : ''),
       '<button type="button" class="wf-btn wf-btn-ghost wf-btn-sm" data-act="theme" aria-label="الوضع الليلي" title="الوضع الليلي">' +
         (THEME === 'dark' ? icon('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19"/>')
           : icon('<path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>')) + '</button>',
-      '<button type="button" class="wf-btn wf-btn-ghost wf-btn-sm" data-act="logout" title="نسيان المفتاح من هذا المتصفح">خروج</button>'
+      (KEY ? '<button type="button" class="wf-btn wf-btn-ghost wf-btn-sm" data-act="logout" title="نسيان المفتاح من هذا المتصفح">خروج</button>' : '')
     ];
     return '<header class="ad-top"><div class="ad-top-in">' +
       '<a class="ad-brand" href="index.html">' +
@@ -482,7 +483,7 @@
       return '<div class="ad-day">' +
         '<div class="ad-day-top"><span class="ad-day-label">' + esc(dayLabel(d.day)) + '</span>' +
         '<span class="ad-day-count">' + d.attempts + '</span></div>' +
-        '<div class="ad-day-track"><span class="ad-day-fill" style="width:' + Math.round(d.attempts / max * 100) + '%"></span></div>' +
+        '<div class="ad-day-track">' + (d.attempts ? '<span class="ad-day-fill" style="width:' + Math.round(d.attempts / max * 100) + '%"></span>' : '') + '</div>' +
         '<div class="ad-day-meta">' + d.studentCount + ' طالب · ' + pct(d.rate) + ' نجاح' +
         (d.help ? ' · ' + d.help + ' مساعدة' : '') + '</div>' +
         '</div>';

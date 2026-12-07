@@ -393,3 +393,6 @@ html[data-theme='dark'] body { background: var(--bg); }
   font-size: 13px;
   line-height: 1.6;
 }
+
+/* المحاذاة من الأعلى حتى لا تتمدد اللوحة القصيرة بطول جارتها */
+.ad-grid { align-items: start; }
