@@ -7,6 +7,7 @@
  *   saveHelp       يحفظ طلب المساعدة في «طلبات المساعدة»
  *   getData        يعيد آخر المحاولات وطلبات المساعدة والطلاب لصفحة السجل
  *   doPost         واجهة JSON لنسخة GitHub Pages (نفس الدوال أعلاه)
+ *   الإعدادات      تبويب «الإعدادات»: رمز الفصل وسقوف الحفظ
  *   setup          ينشئ التبويبات والعناوين إن لم تكن موجودة (يعمل تلقائيًا)
  *
  * لا تُخزَّن بيانات طلاب حقيقية في النسخة التجريبية.
@@ -16,12 +17,24 @@ var SHEET_ATTEMPTS = 'المحاولات';
 var SHEET_HELP = 'طلبات المساعدة';
 var SHEET_STUDENTS = 'الطلاب';
 var SHEET_TASKS = 'المهام';
+var SHEET_SETTINGS = 'الإعدادات';
 
 var HEADERS = {};
 HEADERS[SHEET_ATTEMPTS] = ['التاريخ والوقت', 'الطالب', 'المسار', 'العنصر', 'نجح', 'الإجمالي', 'المدة (ثانية)', 'مقتطف الكود'];
 HEADERS[SHEET_HELP] = ['التاريخ والوقت', 'الطالب', 'المسار', 'العنصر', 'ملاحظة'];
 HEADERS[SHEET_STUDENTS] = ['الطالب', 'أول ظهور', 'آخر ظهور', 'عدد المحاولات', 'أفضل نتيجة'];
 HEADERS[SHEET_TASKS] = ['المسار', 'الرقم', 'العنوان', 'الدقائق', 'عدد الاختبارات', 'مفعّل'];
+HEADERS[SHEET_SETTINGS] = ['الإعداد', 'القيمة', 'الشرح'];
+
+/** الإعدادات الافتراضية. تُنشأ في تبويب «الإعدادات» أول مرة، وتُعدَّل من الشيت مباشرة. */
+var SETTINGS_DEFAULTS = [
+  ['ClassCode', '', 'رمز الفصل. فارغ = الحفظ مفتوح كما هو. إن وُضع رمز، لا يُحفظ شيء إلا به.'],
+  ['DeviceDailyCap', 600, 'أقصى عدد محاولات لكل جهاز في اليوم.'],
+  ['DeviceHelpCap', 20, 'أقصى عدد طلبات مساعدة لكل جهاز في اليوم.'],
+  ['GlobalDailyCap', 6000, 'السقف اليومي لكل الحفظ (محاولات + مساعدة) من كل الأجهزة.'],
+  ['CppTasks', 3, 'عدد تحديات البرمجة المسموح بها.'],
+  ['NetTasks', 2, 'عدد مهام الشبكات المسموح بها.']
+];
 
 /** يستدعى بدون معامل: يعرض الواجهة. وبمعامل action: يعيد JSON لواجهة مستضافة خارج Apps Script. */
 function doGet(e) {
@@ -109,6 +122,8 @@ function setup() {
   sheet_(SHEET_HELP);
   sheet_(SHEET_STUDENTS);
   sheet_(SHEET_TASKS);
+  sheet_(SHEET_SETTINGS);
+  settings_();
 }
 
 function nowStamp_() {
@@ -116,25 +131,135 @@ function nowStamp_() {
 }
 
 function clean_(value, max) {
-  return String(value === undefined || value === null ? '' : value).substring(0, max || 120);
+  var text = String(value === undefined || value === null ? '' : value).substring(0, max || 120);
+  /* نص يبدأ بـ = أو + أو - أو @ يقرؤه الشيت كمعادلة. نضع مسافة قبله فيبقى نصًا. */
+  if (/^[=+\-@\t\r]/.test(text)) text = ' ' + text;
+  return text;
 }
 
-/** يحفظ محاولة واحدة ويعيد رقم الصف. */
+/** الإعدادات من تبويب «الإعدادات»، مع القيم الافتراضية لأي صف ناقص. */
+function settings_() {
+  var out = {};
+  SETTINGS_DEFAULTS.forEach(function (row) { out[row[0]] = row[1]; });
+  var sh = sheet_(SHEET_SETTINGS);
+  if (sh.getLastRow() < 2) {
+    sh.getRange(2, 1, SETTINGS_DEFAULTS.length, 3).setValues(SETTINGS_DEFAULTS);
+  }
+  var last = sh.getLastRow();
+  if (last >= 2) {
+    sh.getRange(2, 1, last - 1, 2).getValues().forEach(function (row) {
+      var key = String(row[0]).trim();
+      if (key && Object.prototype.hasOwnProperty.call(out, key) && row[1] !== '' && row[1] !== null) out[key] = row[1];
+    });
+  }
+  return out;
+}
+
+function intIn_(value, min, max) {
+  var n = Number(value);
+  if (!isFinite(n) || Math.floor(n) !== n || n < min || n > max) return null;
+  return n;
+}
+
+/** اسم الطالب: 2 إلى 40 حرفًا، يبدأ بحرف أو رقم، حروف وأرقام ومسافة ونقطة وشرطة وشرطة سفلية فقط. */
+function validName_(raw) {
+  var name = String(raw === undefined || raw === null ? '' : raw).replace(/\s+/g, ' ').trim();
+  if (name.length < 2 || name.length > 40) return '';
+  if (!/^[\u0600-\u06FFA-Za-z0-9][\u0600-\u06FFA-Za-z0-9 ._\-]*$/.test(name)) return '';
+  return name;
+}
+
+/** رمز الجهاز: 8 إلى 64 حرفًا من الحروف والأرقام والشرطة. */
+function validDevice_(raw) {
+  var id = String(raw === undefined || raw === null ? '' : raw);
+  return /^[A-Za-z0-9\-]{8,64}$/.test(id) ? id : '';
+}
+
+/** عدّاد يومي في خصائص المشروع (يبقى بين الاستدعاءات). يستدعى داخل القفل فقط. */
+function counterDay_() {
+  return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyyMMdd');
+}
+
+function counterGet_(props, key) {
+  return Number(props.getProperty(key)) || 0;
+}
+
+/** يمسح عدّادات الأيام السابقة. */
+function counterSweep_(props, day) {
+  var keys = props.getKeys();
+  for (var i = 0; i < keys.length; i++) {
+    if (keys[i].indexOf('rl|') === 0 && keys[i].indexOf('rl|' + day + '|') !== 0) props.deleteProperty(keys[i]);
+  }
+}
+
+/**
+ * يفحص الرمز والسقوف. يعيد {ok:true,commit:fn} أو {ok:false,error}.
+ * kind: 'attempt' أو 'help'. لا يزيد العدّاد إلا عند استدعاء commit بعد نجاح الحفظ.
+ */
+function gate_(data, kind) {
+  var cfg = settings_();
+  var props = PropertiesService.getScriptProperties();
+  var day = counterDay_();
+  var device = validDevice_(data.device);
+  if (!device) return { ok: false, error: 'device' };
+
+  var failKey = 'rl|' + day + '|f|' + device;
+  var code = String(cfg.ClassCode === undefined || cfg.ClassCode === null ? '' : cfg.ClassCode).trim();
+  if (code) {
+    if (counterGet_(props, failKey) >= 30) return { ok: false, error: 'busy' };
+    if (String(data.cls === undefined || data.cls === null ? '' : data.cls).trim() !== code) {
+      props.setProperty(failKey, String(counterGet_(props, failKey) + 1));
+      return { ok: false, error: 'class' };
+    }
+  }
+
+  var gKey = 'rl|' + day + '|g';
+  var dKey = 'rl|' + day + '|' + kind + '|' + device;
+  var gCap = Number(cfg.GlobalDailyCap) || 6000;
+  var dCap = Number(kind === 'help' ? cfg.DeviceHelpCap : cfg.DeviceDailyCap) || (kind === 'help' ? 20 : 600);
+  if (counterGet_(props, gKey) >= gCap) return { ok: false, error: 'busy' };
+  if (counterGet_(props, dKey) >= dCap) return { ok: false, error: 'rate' };
+  return {
+    ok: true,
+    cfg: cfg,
+    commit: function () {
+      counterSweep_(props, day);
+      props.setProperty(gKey, String(counterGet_(props, gKey) + 1));
+      props.setProperty(dKey, String(counterGet_(props, dKey) + 1));
+    }
+  };
+}
+
+/** يتحقق من المسار ورقم المهمة. يعيد الرقم أو null. */
+function validTask_(cfg, data) {
+  if (data.track === 'cpp') return intIn_(data.task, 1, Number(cfg.CppTasks) || 3);
+  if (data.track === 'net') return intIn_(data.task, 1, Number(cfg.NetTasks) || 2);
+  return null;
+}
+
+/** يحفظ محاولة واحدة ويعيد رقم الصف. يرفض البيانات غير المنطقية. */
 function saveAttempt(data) {
+  data = data || {};
   var lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000);
-    var student = clean_(data.student, 80) || 'بدون اسم';
+    var student = validName_(data.student);
+    if (!student) return { ok: false, error: 'name' };
+    var gate = gate_(data, 'attempt');
+    if (!gate.ok) return gate;
+    if (validTask_(gate.cfg, data) === null) return { ok: false, error: 'task' };
+    var total = intIn_(data.total, 1, 20);
+    var passed = total === null ? null : intIn_(data.passed, 0, total);
+    var seconds = intIn_(data.seconds, 0, 7200);
+    if (total === null || passed === null || seconds === null) return { ok: false, error: 'range' };
     var path = clean_(data.path, 40);
     var item = clean_(data.item, 120);
-    var passed = Number(data.passed) || 0;
-    var total = Number(data.total) || 0;
-    var seconds = Number(data.seconds) || 0;
     var stamp = nowStamp_();
 
     var sh = sheet_(SHEET_ATTEMPTS);
     sh.appendRow([stamp, student, path, item, passed, total, seconds, clean_(data.code, 300)]);
     touchStudent_(student, stamp, passed, total);
+    gate.commit();
     return { ok: true, stamp: stamp, row: sh.getLastRow() };
   } catch (err) {
     return { ok: false, error: String(err) };
@@ -145,17 +270,24 @@ function saveAttempt(data) {
 
 /** يحفظ طلب مساعدة. */
 function saveHelp(data) {
+  data = data || {};
   var lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000);
+    var student = validName_(data.student);
+    if (!student) return { ok: false, error: 'name' };
+    var gate = gate_(data, 'help');
+    if (!gate.ok) return gate;
+    if (validTask_(gate.cfg, data) === null) return { ok: false, error: 'task' };
     var sh = sheet_(SHEET_HELP);
     sh.appendRow([
       nowStamp_(),
-      clean_(data.student, 80) || 'بدون اسم',
+      student,
       clean_(data.path, 40),
       clean_(data.item, 120),
       clean_(data.note, 200),
     ]);
+    gate.commit();
     return { ok: true, row: sh.getLastRow() };
   } catch (err) {
     return { ok: false, error: String(err) };
