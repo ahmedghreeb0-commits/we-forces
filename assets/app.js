@@ -778,11 +778,45 @@ function normalizeOutput(text) {
 
   var API_URL = window.__WF_API_URL__ || '';
   var TEACHER_KEY = readStore('wf-teacher-key') || '';
+  /* Anonymous device id (random, stays in this browser) so the server can rate-limit per device.
+     The class code is typed once by the student and remembered. */
+  var DEVICE_ID = readStore('wf-device') || '';
+  if (!/^[A-Za-z0-9\-]{8,64}$/.test(DEVICE_ID)) {
+    DEVICE_ID = 'd-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
+    writeStore('wf-device', DEVICE_ID);
+  }
+  var CLASS_CODE = readStore('wf-class') || '';
+  function askClassCode() {
+    var text = LANG === 'en' ? 'Enter the class code your teacher gave you:' : 'اكتب رمز الفصل الذي أعطاه لك المعلم:';
+    var typed = '';
+    try { typed = window.prompt(text, '') || ''; } catch (e) { typed = ''; }
+    typed = String(typed).trim();
+    if (typed) { CLASS_CODE = typed; writeStore('wf-class', typed); }
+    return !!typed;
+  }
+  function saveErrorText(code) {
+    var en = LANG === 'en';
+    if (code === 'name') return en ? 'Write your name first (2 to 40 letters).' : 'اكتب اسمك أولًا (من حرفين إلى 40 حرفًا).';
+    if (code === 'class') return en ? 'Class code is wrong.' : 'رمز الفصل غير صحيح.';
+    if (code === 'rate' || code === 'busy') return en ? 'Too many saves today. Tell your teacher.' : 'تجاوزت حد الحفظ اليوم. أخبر معلمك.';
+    return T('saveFailed');
+  }
 
   function hasServer() { return !!(API_URL || (window.google && google.script && google.script.run)); }
 
-  function serverCall(name, payload, onOk, onFail) {
+  function serverCall(name, payload, onOk, onFail, retried) {
     var body = payload || {};
+    body.device = DEVICE_ID;
+    body.cls = CLASS_CODE;
+    /* Server said the class code is missing or wrong: ask once, then repeat the same save. */
+    var needsCode = function (data) {
+      if (!(data && data.ok === false && data.error === 'class') || retried) return false;
+      CLASS_CODE = '';
+      writeStore('wf-class', '');
+      if (!askClassCode()) return false;
+      serverCall(name, payload, onOk, onFail, true);
+      return true;
+    };
     if (API_URL) {
       body.key = TEACHER_KEY;
       var handle = function (data) {
@@ -792,6 +826,8 @@ function normalizeOutput(text) {
           if (onFail) onFail(data);
           return;
         }
+        if (needsCode(data)) return;
+        if (data && data.ok === false) { if (onFail) onFail(data); return; }
         if (onOk) onOk(data || {});
       };
       /* POST first (no CORS preflight), then a GET retry if the browser refuses it. */
@@ -810,7 +846,11 @@ function normalizeOutput(text) {
     }
     if (window.google && google.script && google.script.run) {
       google.script.run
-        .withSuccessHandler(function (data) { if (onOk) onOk(data || {}); })
+        .withSuccessHandler(function (data) {
+          if (needsCode(data)) return;
+          if (data && data.ok === false) { if (onFail) onFail(data); return; }
+          if (onOk) onOk(data || {});
+        })
         .withFailureHandler(function () { if (onFail) onFail(); })[name](body);
       return;
     }
@@ -822,11 +862,11 @@ function normalizeOutput(text) {
       LOCAL.unshift({ stamp: new Date().toISOString().slice(0, 19).replace('T', ' '), payload: payload });
       return;
     }
-    serverCall('saveAttempt', payload, null, function () { flash(T('saveFailed')); });
+    serverCall('saveAttempt', payload, null, function (err) { flash(saveErrorText(err && err.error)); });
   }
   function saveHelp(payload) {
     if (!hasServer()) return;
-    serverCall('saveHelp', payload, null, function () { flash(T('saveFailed')); });
+    serverCall('saveHelp', payload, null, function (err) { flash(saveErrorText(err && err.error)); });
   }
   function flash(text) {
     var box = el('wf-flash');
@@ -1553,6 +1593,8 @@ function normalizeOutput(text) {
     if (box) box.innerHTML = resultsHtml();
     saveAttempt({
       student: STUDENT,
+      track: 'cpp',
+      task: ch.index,
       path: T('navCpp'),
       item: ch.index + '. ' + ch.title[LANG],
       passed: passed,
@@ -1567,6 +1609,8 @@ function normalizeOutput(text) {
     HELP_SENT = true;
     saveHelp({
       student: STUDENT,
+      track: 'cpp',
+      task: ch.index,
       path: T('navCpp'),
       item: ch.index + '. ' + ch.title[LANG],
       note: T('helpNote')
@@ -1588,6 +1632,8 @@ function normalizeOutput(text) {
     NETRESULT = checkNetwork(NETVALS.A.ip, NETVALS.A.mask, NETVALS.B.ip, NETVALS.B.mask, task.lockIps, task.devices[0].ip, task.devices[1].ip);
     saveAttempt({
       student: STUDENT,
+      track: 'net',
+      task: NET_INDEX + 1,
       path: T('navNet'),
       item: task.title[LANG],
       passed: NETRESULT.rules.filter(function (r) { return r.ok; }).length,
