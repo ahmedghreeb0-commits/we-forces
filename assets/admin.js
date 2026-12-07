@@ -519,7 +519,7 @@
         '<span data-label="نسبة النجاح">' + (s.attempts ? pct(s.rate) : '—') + '</span>' +
         '<span data-label="أفضل نتيجة" dir="ltr">' + esc(s.bestLabel) + '</span>' +
         '<span data-label="طلبات مساعدة">' + (s.help || 0) + '</span>' +
-        '<span data-label="آخر ظهور" class="ad-time">' + esc(s.last ? stampFull(s.last) : '—') + '</span>' +
+        '<span data-label="آخر ظهور" class="ad-time"><bdi dir="ltr">' + esc(s.last ? stampFull(s.last) : '—') + '</bdi></span>' +
         '</div>';
     }).join('');
     return '<div class="ad-table">' + head + body + '</div>';
