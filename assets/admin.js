@@ -563,7 +563,7 @@
 
   function feed(model) {
     if (!model.feed.length) return '<p class="ad-empty">لا نشاط بعد.</p>';
-    return '<div class="ad-feed">' + model.feed.slice(0, 12).map(function (ev) {
+    return '<div class="ad-feed">' + model.feed.slice(0, 8).map(function (ev) {
       var pill = ev.kind === 'help'
         ? '<span class="ad-pill is-help">مساعدة</span>'
         : '<span class="ad-pill ' + (ev.attempt.pass ? 'is-pass' : 'is-fail') + '" dir="ltr">' +
