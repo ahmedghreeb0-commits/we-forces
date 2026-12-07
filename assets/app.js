@@ -1061,7 +1061,9 @@ function normalizeOutput(text) {
     var icon = id === 'cpp'
       ? '<path d="M9 7l-5 5 5 5M15 7l5 5-5 5"/>'
       : '<rect x="3" y="4" width="7" height="6" rx="1.5"/><rect x="14" y="14" width="7" height="6" rx="1.5"/><path d="M6.5 10v4h11v-4"/><circle cx="6.5" cy="17" r="1.6"/>';
+    var num = id === 'cpp' ? '01' : '02';
     return '<article class="wf-path-card wf-path-' + id + '">' +
+      '<span class="wf-path-num" aria-hidden="true">' + num + '</span>' +
       '<div class="wf-path-icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + icon + '</svg></div>' +
       '<h3>' + esc(title) + '</h3><p>' + esc(lead) + '</p>' +
       '<ul class="wf-ticks">' + bullets.map(function (b) {
