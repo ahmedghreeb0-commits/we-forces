@@ -684,6 +684,15 @@ function normalizeOutput(text) {
   var LOG_QUERY = '';
   var LOCAL = [];
 
+  var DEMO_MODE = (function () {
+    var requested = false;
+    try { requested = new URLSearchParams(window.location.search).get('demo') === '1'; } catch (e) {}
+    try {
+      if (requested) window.sessionStorage.setItem('wf-demo', '1');
+      return requested || window.sessionStorage.getItem('wf-demo') === '1';
+    } catch (e) { return requested; }
+  })();
+
   /* ---------- storage ---------- */
   function readStore(key) {
     try { return window.localStorage.getItem(key); } catch (e) { return null; }
@@ -1226,7 +1235,7 @@ function normalizeOutput(text) {
             '<button type="button" class="wf-btn wf-btn-run" onclick="wfRun()">' + esc(T('run')) + '</button>' +
             '<button type="button" class="wf-btn wf-btn-ghost" onclick="wfHelp()">' + esc(T('askHelp')) + '</button>' +
             '<button type="button" class="wf-btn wf-btn-quiet" onclick="wfReset()">' + esc(T('reset')) + '</button>' +
-            '<button type="button" class="wf-btn wf-btn-quiet" onclick="wfSolution()">' + esc(T('solution')) + '</button>' +
+            (DEMO_MODE ? '<button type="button" class="wf-btn wf-btn-quiet" onclick="wfSolution()">' + esc(T('solution')) + '</button>' : '') +
           '</div>' +
           (HELP_SENT ? '<p class="wf-toast">' + esc(T('helpSent')) + '</p>' : '') +
           '<p class="wf-timeup" id="wf-timeup">' + (LEFT === 0 ? esc(T('timeUp')) : '') + '</p>' +
