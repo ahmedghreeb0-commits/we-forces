@@ -1,663 +1,6 @@
 /*
- * Mini C++ interpreter used by the WE-Forces judge.
- *
- * It really executes a small, documented subset of C++ in the browser, so a challenge can be
- * checked honestly without a server. It is not a compiler and never claims to be: anything
- * outside the subset returns status "unsupported" with the line that stopped it, and the page
- * tells the student to run the code in a real compiler.
- *
- * Supported: int/long/short/unsigned/double/float/bool/char/string declarations, fixed-size
- * arrays, cin >>, cout << (with endl), if/else, for, while, break, continue, return,
- * + - * / %, comparisons, && || !, ++ --, and compound assignment.
- *
- * Every run is bounded by a step budget, so no program can hang the page.
+ * WE-Forces interface. The Python judge lives in assets/pyjudge.js as window.WFPy.
  */
-
-const TYPE_WORDS = new Set([
-    'int', 'long', 'short', 'unsigned', 'signed', 'double', 'float', 'bool', 'char',
-    'string', 'auto', 'const', 'void', 'size_t', 'static',
-]);
-
-const STEP_LIMIT = 400000;
-
-class CppError extends Error {
-    constructor(kind, message, line) {
-        super(message);
-        this.kind = kind;
-        this.line = line;
-    }
-}
-
-class BreakSignal {}
-class ContinueSignal {}
-
-function lex(src) {
-    const toks = [];
-    let i = 0;
-    let line = 1;
-    let col = 1;
-    const push = (t, v) => toks.push({ t, v, line, col });
-
-    while (i < src.length) {
-        const c = src[i];
-        if (c === '\n') { i += 1; line += 1; col = 1; continue; }
-        if (c === ' ' || c === '\t' || c === '\r') { i += 1; col += 1; continue; }
-        if (c === '/' && src[i + 1] === '/') {
-            while (i < src.length && src[i] !== '\n') i += 1;
-            continue;
-        }
-        if (c === '/' && src[i + 1] === '*') {
-            i += 2;
-            while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) {
-                if (src[i] === '\n') line += 1;
-                i += 1;
-            }
-            i += 2;
-            continue;
-        }
-        if (c === '#') {
-            while (i < src.length && src[i] !== '\n') i += 1;
-            continue;
-        }
-        if (c >= '0' && c <= '9') {
-            let s = '';
-            while (i < src.length && ((src[i] >= '0' && src[i] <= '9') || src[i] === '.')) { s += src[i]; i += 1; }
-            push('num', s);
-            continue;
-        }
-        if (/[A-Za-z_]/.test(c)) {
-            let s = '';
-            while (i < src.length && /[A-Za-z0-9_]/.test(src[i])) { s += src[i]; i += 1; }
-            push('id', s);
-            continue;
-        }
-        if (c === '"' || c === "'") {
-            const quote = c;
-            i += 1;
-            let s = '';
-            while (i < src.length && src[i] !== quote) {
-                if (src[i] === '\\') {
-                    const n = src[i + 1];
-                    s += n === 'n' ? '\n' : n === 't' ? '\t' : n === '0' ? '\0' : n === '\\' ? '\\' : n;
-                    i += 2;
-                } else {
-                    s += src[i];
-                    i += 1;
-                }
-            }
-            if (i >= src.length) throw new CppError('unsupported', 'unterminated string literal', line);
-            i += 1;
-            push(quote === '"' ? 'str' : 'char', s);
-            continue;
-        }
-        const three = src.substr(i, 3);
-        if (three === '<<=' || three === '>>=') { push('op', three); i += 3; col += 3; continue; }
-        const two = src.substr(i, 2);
-        if (['<<', '>>', '<=', '>=', '==', '!=', '&&', '||', '++', '--', '+=', '-=', '*=', '/=', '%=', '::'].includes(two)) {
-            push('op', two);
-            i += 2;
-            col += 2;
-            continue;
-        }
-        push('punct', c);
-        i += 1;
-        col += 1;
-    }
-    toks.push({ t: 'eof', v: '', line, col });
-    return toks;
-}
-
-function parseProgram(toks) {
-    let p = 0;
-    const peek = (o = 0) => toks[p + o] || toks[toks.length - 1];
-    const at = (v, o = 0) => {
-        const tok = peek(o);
-        if (tok.t === 'str' || tok.t === 'char') return false;
-        return tok.v === v;
-    };
-    const fail = (msg, tok) => { throw new CppError('unsupported', msg, (tok || peek()).line); };
-    const eat = (v) => { if (at(v)) { p += 1; return true; } return false; };
-    const expect = (v) => { if (!at(v)) fail(`expected "${v}" but found "${peek().v || 'end of code'}"`); p += 1; };
-
-    function parseTypeName() {
-        const parts = [];
-        while (TYPE_WORDS.has(peek().v) && TYPE_WORDS.has(peek(1).v)) { parts.push(peek().v); p += 1; }
-        if (!TYPE_WORDS.has(peek().v)) fail(`unknown type "${peek().v || 'end of code'}"`);
-        parts.push(peek().v);
-        p += 1;
-        return parts.join(' ');
-    }
-
-    function isTypeStart() {
-        return peek().t === 'id' && TYPE_WORDS.has(peek().v);
-    }
-
-    function parseDecl() {
-        const typeName = parseTypeName();
-        const decls = [];
-        do {
-            if (at('*') || at('&')) fail('pointers and references are outside the supported subset');
-            if (peek().t !== 'id') fail(`expected a variable name but found "${peek().v || 'end of code'}"`);
-            const name = peek().v;
-            p += 1;
-            let size = null;
-            let init = null;
-            if (eat('[')) { size = parseExpr(); expect(']'); }
-            if (eat('=')) init = at('{') ? parseInitList() : parseExpr();
-            decls.push({ name, size, init, typeName });
-        } while (eat(','));
-        expect(';');
-        return { k: 'decl', decls };
-    }
-
-    function parseInitList() {
-        expect('{');
-        const items = [];
-        if (!at('}')) {
-            do { items.push(parseExpr()); } while (eat(','));
-        }
-        expect('}');
-        return { k: 'initlist', items };
-    }
-
-    function parseBlock() {
-        expect('{');
-        const body = [];
-        while (!at('}')) {
-            if (peek().t === 'eof') fail('a "{" is never closed');
-            body.push(parseStmt());
-        }
-        expect('}');
-        return { k: 'block', body };
-    }
-
-    function parseStmt() {
-        if (at('{')) return parseBlock();
-        if (eat(';')) return { k: 'empty' };
-        if (peek().t === 'id') {
-            const word = peek().v;
-            if (word === 'if') {
-                p += 1;
-                expect('(');
-                const test = parseExpr();
-                expect(')');
-                const cons = parseStmt();
-                let alt = null;
-                if (eat('else')) alt = parseStmt();
-                return { k: 'if', test, cons, alt };
-            }
-            if (word === 'for') {
-                p += 1;
-                expect('(');
-                let init = null;
-                if (isTypeStart()) {
-                    init = parseDecl();
-                } else if (!at(';')) {
-                    init = { k: 'expr', e: parseExpr() };
-                    expect(';');
-                } else {
-                    expect(';');
-                }
-                const test = at(';') ? null : parseExpr();
-                expect(';');
-                const step = at(')') ? null : parseExpr();
-                expect(')');
-                const body = parseStmt();
-                return { k: 'for', init, test, step, body };
-            }
-            if (word === 'while') {
-                p += 1;
-                expect('(');
-                if (at('cin')) fail('reading a stream inside a condition is outside the supported subset');
-                const test = parseExpr();
-                expect(')');
-                return { k: 'while', test, body: parseStmt() };
-            }
-            if (word === 'do') fail('do/while is outside the supported subset');
-            if (word === 'switch') fail('switch is outside the supported subset');
-            if (word === 'return') {
-                p += 1;
-                const value = at(';') ? null : parseExpr();
-                expect(';');
-                return { k: 'return', value };
-            }
-            if (word === 'break') { p += 1; expect(';'); return { k: 'break' }; }
-            if (word === 'continue') { p += 1; expect(';'); return { k: 'continue' }; }
-            if (word === 'using') { while (!at(';') && peek().t !== 'eof') p += 1; expect(';'); return { k: 'empty' }; }
-            if (word === 'cout' || (word === 'std' && at('::', 1) && peek(2).v === 'cout')) {
-                if (word === 'std') p += 2;
-                p += 1;
-                const args = [];
-                while (at('<<')) {
-                    p += 1;
-                    if ((peek().t === 'id' && peek().v === 'endl') || (peek().t === 'id' && peek().v === 'std' && peek(1).v === '::' && peek(2).v === 'endl')) {
-                        p += peek().v === 'std' ? 3 : 1;
-                        args.push({ k: 'endl' });
-                        continue;
-                    }
-                    if (peek().t === 'id' && (peek().v === 'fixed' || peek().v === 'setprecision')) {
-                        fail('stream manipulators such as fixed and setprecision are outside the supported subset');
-                    }
-                    args.push({ k: 'expr', e: parseExpr() });
-                }
-                expect(';');
-                return { k: 'cout', args };
-            }
-            if (word === 'cin' || (word === 'std' && at('::', 1) && peek(2).v === 'cin')) {
-                if (word === 'std') p += 2;
-                p += 1;
-                const targets = [];
-                while (at('>>')) {
-                    p += 1;
-                    targets.push(parsePostfix());
-                }
-                expect(';');
-                return { k: 'cin', targets };
-            }
-            if (isTypeStart()) return parseDecl();
-        }
-        const e = parseExpr();
-        expect(';');
-        return { k: 'expr', e };
-    }
-
-    function parseExpr() { return parseAssign(); }
-
-    function parseAssign() {
-        const left = parseLogicalOr();
-        const op = peek().v;
-        if (['=', '+=', '-=', '*=', '/=', '%='].includes(op)) {
-            p += 1;
-            const value = parseAssign();
-            return { k: 'assign', op, target: left, value };
-        }
-        return left;
-    }
-
-    function binaryLevel(ops, next) {
-        return function parseLevel() {
-            let left = next();
-            while (ops.includes(peek().v)) {
-                const op = peek().v;
-                p += 1;
-                const right = next();
-                left = { k: 'bin', op, l: left, r: right };
-            }
-            return left;
-        };
-    }
-
-    const parseMul = binaryLevel(['*', '/', '%'], () => parseUnary());
-    const parseAdd = binaryLevel(['+', '-'], parseMul);
-    const parseRel = binaryLevel(['<', '<=', '>', '>='], parseAdd);
-    const parseEq = binaryLevel(['==', '!='], parseRel);
-    const parseAnd = binaryLevel(['&&'], parseEq);
-    const parseLogicalOr = binaryLevel(['||'], parseAnd);
-
-    function parseUnary() {
-        const v = peek().t === 'str' || peek().t === 'char' ? '' : peek().v;
-        if (v === '-' || v === '+' || v === '!') {
-            p += 1;
-            return { k: 'un', op: v, e: parseUnary() };
-        }
-        if (v === '++' || v === '--') {
-            p += 1;
-            return { k: 'update', op: v, target: parseUnary(), prefix: true };
-        }
-        return parsePostfix();
-    }
-
-    function parsePostfix() {
-        let node = parsePrimary();
-        for (;;) {
-            if (at('[')) {
-                p += 1;
-                const idx = parseExpr();
-                expect(']');
-                node = { k: 'index', base: node, idx };
-                continue;
-            }
-            if (at('++') || at('--')) {
-                node = { k: 'update', op: peek().v, target: node, prefix: false };
-                p += 1;
-                continue;
-            }
-            if (at('(')) fail('calling a function is outside the supported subset');
-            if (at('.')) fail('member access is outside the supported subset');
-            break;
-        }
-        return node;
-    }
-
-    function parsePrimary() {
-        const tok = peek();
-        if (tok.t === 'num') { p += 1; return { k: 'num', v: Number(tok.v) }; }
-        if (tok.t === 'str' || tok.t === 'char') { p += 1; return { k: 'str', v: tok.v }; }
-        if (tok.v === '(') { p += 1; const e = parseExpr(); expect(')'); return e; }
-        if (tok.t === 'id') {
-            if (tok.v === 'true') { p += 1; return { k: 'num', v: 1 }; }
-            if (tok.v === 'false') { p += 1; return { k: 'num', v: 0 }; }
-            if (tok.v === 'std' && at('::', 1)) { p += 2; }
-            const name = peek();
-            if (name.t !== 'id') fail(`expected a name but found "${name.v}"`);
-            p += 1;
-            return { k: 'id', name: name.v };
-        }
-        fail(`unexpected "${tok.v || 'end of code'}"`);
-        return null;
-    }
-
-    const functions = [];
-    const globals = [];
-    while (peek().t !== 'eof') {
-        if (peek().t === 'id' && peek().v === 'using') {
-            while (!at(';') && peek().t !== 'eof') p += 1;
-            expect(';');
-            continue;
-        }
-        if (!isTypeStart()) fail(`unexpected "${peek().v}" at the top level`);
-        const save = p;
-        const typeName = parseTypeName();
-        if (peek().t === 'id' && at('(', 1)) {
-            const name = peek().v;
-            p += 1;
-            expect('(');
-            const params = [];
-            if (!at(')')) {
-                do {
-                    if (at('void') && at(')', 1)) { p += 1; break; }
-                    const ptype = parseTypeName();
-                    let pname = null;
-                    if (peek().t === 'id') { pname = peek().v; p += 1; }
-                    params.push({ ptype, pname });
-                } while (eat(','));
-            }
-            expect(')');
-            const body = parseBlock();
-            functions.push({ name, typeName, params, body });
-        } else {
-            p = save;
-            globals.push(parseDecl());
-        }
-    }
-    return { functions, globals };
-}
-
-function convert(typeName, value) {
-    const t = String(typeName).replace(/\b(const|unsigned|signed|static)\b/g, '').trim();
-    if (t.includes('double') || t.includes('float')) return Number(value) || 0;
-    if (t.includes('string')) return typeof value === 'string' ? value : String(value);
-    if (t.includes('bool')) return value ? 1 : 0;
-    if (t.includes('char')) {
-        if (typeof value === 'string') return value.length ? value.charCodeAt(0) : 0;
-        return Math.trunc(Number(value)) || 0;
-    }
-    return Math.trunc(Number(value)) || 0;
-}
-
-function isArray(value) {
-    return value && typeof value === 'object' && Array.isArray(value.items);
-}
-
-function format(value) {
-    if (typeof value === 'number') {
-        if (Number.isInteger(value)) return String(value);
-        return String(Math.round(value * 1e6) / 1e6);
-    }
-    if (isArray(value)) return value.items.map(format).join(' ');
-    return String(value);
-}
-
-function runCpp(source, inputText) {
-    const code = String(source == null ? '' : source);
-    if (!code.trim()) return { status: 'empty', output: '', line: 0, message: 'no code' };
-
-    let program;
-    try {
-        program = parseProgram(lex(code));
-    } catch (err) {
-        if (err instanceof CppError) return { status: err.kind, output: '', line: err.line, message: err.message };
-        return { status: 'unsupported', output: '', line: 0, message: String(err && err.message ? err.message : err) };
-    }
-
-    const main = program.functions.find((f) => f.name === 'main');
-    if (!main) {
-        return { status: 'unsupported', output: '', line: 0, message: 'no main() function found' };
-    }
-    if (program.functions.some((f) => f.name !== 'main')) {
-        const extra = program.functions.find((f) => f.name !== 'main');
-        return {
-            status: 'unsupported',
-            output: '',
-            line: 0,
-            message: `function ${extra.name}() is outside the supported subset; keep the whole program inside main()`,
-        };
-    }
-
-    const inputs = String(inputText == null ? '' : inputText).trim().split(/\s+/).filter(Boolean);
-    const ctx = { out: [], steps: 0, inputPos: 0, inputs, env: Object.create(null) };
-    const tick = (line) => {
-        ctx.steps += 1;
-        if (ctx.steps > STEP_LIMIT) throw new CppError('timeout', 'the program ran too long and was stopped', line);
-    };
-
-    const fail = (msg, line) => { throw new CppError('runtime', msg, line); };
-
-    function lookup(name, line) {
-        if (!(name in ctx.env)) fail(`"${name}" is used before it is declared`, line);
-        return ctx.env[name];
-    }
-
-    function readValue(node, line) {
-        if (node.k === 'num') return node.v;
-        if (node.k === 'str') return node.v;
-        if (node.k === 'id') return lookup(node.name, line).value;
-        if (node.k === 'index') {
-            const base = readValue(node.base, line);
-            if (!isArray(base)) fail('indexing something that is not an array', line);
-            const idx = Math.trunc(Number(readValue(node.idx, line)));
-            if (idx < 0 || idx >= base.items.length) fail(`array index ${idx} is out of range`, line);
-            return base.items[idx];
-        }
-        if (node.k === 'un') {
-            const v = readValue(node.e, line);
-            if (node.op === '-') return -Number(v);
-            if (node.op === '!') return v ? 0 : 1;
-            return Number(v);
-        }
-        if (node.k === 'bin') {
-            if (node.op === '&&') return readValue(node.l, line) && readValue(node.r, line) ? 1 : 0;
-            if (node.op === '||') return readValue(node.l, line) || readValue(node.r, line) ? 1 : 0;
-            const a = readValue(node.l, line);
-            const b = readValue(node.r, line);
-            switch (node.op) {
-                case '+': return typeof a === 'string' || typeof b === 'string' ? String(a) + String(b) : Number(a) + Number(b);
-                case '-': return Number(a) - Number(b);
-                case '*': return Number(a) * Number(b);
-                case '/':
-                    if (Number(b) === 0) fail('division by zero', line);
-                    return Number.isInteger(a) && Number.isInteger(b) ? Math.trunc(a / b) : a / b;
-                case '%':
-                    if (Number(b) === 0) fail('division by zero', line);
-                    return Math.trunc(Number(a)) % Math.trunc(Number(b));
-                case '<': return Number(a) < Number(b) ? 1 : 0;
-                case '<=': return Number(a) <= Number(b) ? 1 : 0;
-                case '>': return Number(a) > Number(b) ? 1 : 0;
-                case '>=': return Number(a) >= Number(b) ? 1 : 0;
-                case '==': return a === b ? 1 : 0;
-                case '!=': return a === b ? 0 : 1;
-                default: fail(`operator ${node.op} is outside the supported subset`, line);
-            }
-        }
-        if (node.k === 'update') {
-            const current = readValue(node.target, line);
-            const next = Number(current) + (node.op === '++' ? 1 : -1);
-            assignTo(node.target, next, line);
-            return node.prefix ? next : Number(current);
-        }
-        if (node.k === 'assign') {
-            let value = readValue(node.value, line);
-            if (node.op !== '=') {
-                const current = Number(readValue(node.target, line));
-                const rhs = Number(value);
-                if (node.op === '+=') value = current + rhs;
-                if (node.op === '-=') value = current - rhs;
-                if (node.op === '*=') value = current * rhs;
-                if (node.op === '/=') value = rhs === 0 ? fail('division by zero', line) : current / rhs;
-                if (node.op === '%=') value = rhs === 0 ? fail('division by zero', line) : current % rhs;
-            }
-            assignTo(node.target, value, line);
-            return value;
-        }
-        fail('unsupported expression', line);
-        return 0;
-    }
-
-    function assignTo(target, value, line) {
-        if (target.k === 'id') {
-            const slot = lookup(target.name, line);
-            if (isArray(slot.value)) fail('assigning to a whole array is not supported', line);
-            slot.value = convert(slot.type, value);
-            return;
-        }
-        if (target.k === 'index') {
-            const base = readValue(target.base, line);
-            if (!isArray(base)) fail('indexing something that is not an array', line);
-            const idx = Math.trunc(Number(readValue(target.idx, line)));
-            if (idx < 0 || idx >= base.items.length) fail(`array index ${idx} is out of range`, line);
-            base.items[idx] = convert(base.itemType, value);
-            return;
-        }
-        fail('cannot assign to this expression', line);
-    }
-
-    function execDecl(decl, line) {
-        for (const d of decl.decls) {
-            let value;
-            if (d.size) {
-                const size = Math.trunc(Number(readValue(d.size, line)));
-                if (!(size > 0) || size > 10000) fail(`array size ${size} is not usable`, line);
-                value = { items: new Array(size).fill(0), itemType: d.typeName };
-            } else if (d.init) {
-                if (d.init.k === 'initlist') {
-                    value = { items: d.init.items.map((it) => convert(d.typeName, readValue(it, line))), itemType: d.typeName };
-                } else {
-                    value = convert(d.typeName, readValue(d.init, line));
-                }
-            } else {
-                value = d.typeName.includes('string') ? '' : 0;
-            }
-            ctx.env[d.name] = { type: d.typeName, value };
-        }
-    }
-
-    function execStmt(node, line) {
-        tick(line);
-        switch (node.k) {
-            case 'block': for (const s of node.body) execStmt(s, line); return;
-            case 'empty': return;
-            case 'decl': execDecl(node, line); return;
-            case 'expr': readValue(node.e, line); return;
-            case 'cout':
-                for (const arg of node.args) {
-                    if (arg.k === 'endl') ctx.out.push('\n');
-                    else ctx.out.push(format(readValue(arg.e, line)));
-                }
-                return;
-            case 'cin':
-                for (const target of node.targets) {
-                    if (ctx.inputPos >= ctx.inputs.length) fail('the program asked for more input than the test provides', line);
-                    const raw = ctx.inputs[ctx.inputPos];
-                    ctx.inputPos += 1;
-                    let typeName = 'int';
-                    if (target.k === 'id') {
-                        typeName = lookup(target.name, line).type;
-                    } else if (target.k === 'index') {
-                        const base = readValue(target.base, line);
-                        typeName = isArray(base) ? base.itemType : 'int';
-                    }
-                    let value = raw;
-                    if (!typeName.includes('string')) {
-                        const num = Number(raw);
-                        if (Number.isNaN(num)) fail(`"${raw}" is not a number`, line);
-                        value = num;
-                    }
-                    assignTo(target, value, line);
-                }
-                return;
-            case 'if':
-                if (readValue(node.test, line)) execStmt(node.cons, line);
-                else if (node.alt) execStmt(node.alt, line);
-                return;
-            case 'for':
-                if (node.init) execStmt(node.init, line);
-                for (;;) {
-                    tick(line);
-                    if (node.test && !readValue(node.test, line)) break;
-                    try {
-                        execStmt(node.body, line);
-                    } catch (sig) {
-                        if (sig instanceof BreakSignal) break;
-                        if (!(sig instanceof ContinueSignal)) throw sig;
-                    }
-                    if (node.step) readValue(node.step, line);
-                }
-                return;
-            case 'while':
-                for (;;) {
-                    tick(line);
-                    if (!readValue(node.test, line)) break;
-                    try {
-                        execStmt(node.body, line);
-                    } catch (sig) {
-                        if (sig instanceof BreakSignal) break;
-                        if (!(sig instanceof ContinueSignal)) throw sig;
-                    }
-                }
-                return;
-            case 'break': throw new BreakSignal();
-            case 'continue': throw new ContinueSignal();
-            case 'return': throw { __return: true, value: node.value ? readValue(node.value, line) : null };
-            default: fail('unsupported statement', line);
-        }
-    }
-
-    try {
-        for (const g of program.globals) execStmt(g, 1);
-        const line = 1;
-        try {
-            execStmt(main.body, line);
-        } catch (sig) {
-            if (sig && sig.__return) {
-                // main returned; nothing else to do
-            } else {
-                throw sig;
-            }
-        }
-    } catch (err) {
-        if (err instanceof CppError) {
-            return { status: err.kind, output: ctx.out.join(''), line: err.line, message: err.message, steps: ctx.steps };
-        }
-        if (err instanceof BreakSignal || err instanceof ContinueSignal) {
-            return { status: 'unsupported', output: ctx.out.join(''), line: 0, message: 'break/continue outside a loop', steps: ctx.steps };
-        }
-        return { status: 'runtime', output: ctx.out.join(''), line: 0, message: String(err && err.message ? err.message : err), steps: ctx.steps };
-    }
-
-    return { status: 'ok', output: ctx.out.join(''), line: 0, message: '', steps: ctx.steps };
-}
-
-function normalizeOutput(text) {
-    return String(text == null ? '' : text)
-        .replace(/\r/g, '')
-        .split('\n')
-        .map((line) => line.replace(/[ \t]+/g, ' ').trim())
-        .filter((line, index, all) => !(line === '' && index === all.length - 1))
-        .join('\n')
-        .trim();
-}
-
-/* WE-Forces — interface logic (Apps Script build) */
 (function () {
   'use strict';
 
@@ -683,6 +26,8 @@ function normalizeOutput(text) {
   var LOG_FILTER = 'all';
   var LOG_QUERY = '';
   var LOCAL = [];
+  var TIMED_OUT = {};
+  var SHOW_HINT = false;
 
   var DEMO_MODE = (function () {
     var requested = false;
@@ -873,6 +218,28 @@ function normalizeOutput(text) {
     }
     serverCall('saveAttempt', payload, null, function (err) { flash(saveErrorText(err && err.error)); });
   }
+  function timeUp() {
+    if (TIMED_OUT[CH_INDEX]) return;
+    var ch = CH[CH_INDEX];
+    TIMED_OUT[CH_INDEX] = true;
+    OUTCOMES = null;
+    SHOW_HINT = false;
+    saveAttempt({
+      student: STUDENT,
+      track: 'cpp',
+      task: ch.index,
+      path: T('navCpp'),
+      item: ch.index + '. ' + ch.title[LANG],
+      passed: 0,
+      total: ch.tests.length,
+      seconds: ch.minutes * 60,
+      status: 'timeout',
+      code: CODE.replace(/\s+/g, ' ').slice(0, 280)
+    });
+    render();
+    flash(T('timeoutSaved'));
+  }
+
   function saveHelp(payload) {
     if (!hasServer()) return;
     serverCall('saveHelp', payload, null, function (err) { flash(saveErrorText(err && err.error)); });
@@ -917,6 +284,7 @@ function normalizeOutput(text) {
       if (LEFT === 0) {
         var up = el('wf-timeup');
         if (up) up.textContent = T('timeUp');
+        timeUp();
       }
     }, 1000);
   }
@@ -1078,17 +446,12 @@ function normalizeOutput(text) {
   }
   /* ---------- home ---------- */
   var SAMPLE = [
-    '<span class="c-cm">// sum-two.cpp</span>',
-    '<span class="c-kw">#include</span> &lt;iostream&gt;',
-    '<span class="c-kw">using</span> <span class="c-kw">namespace</span> std;',
+    '<span class="c-cm"># sum-two.py</span>',
+    '<span class="c-nm">numbers</span> = input().split()',
+    '<span class="c-nm">a</span> = int(numbers[0])',
+    '<span class="c-nm">b</span> = int(numbers[1])',
     '',
-    '<span class="c-ty">int</span> <span class="c-nm">main</span>() {',
-    '    <span class="c-ty">int</span> a, b;',
-    '    cin &gt;&gt; a &gt;&gt; b;',
-    '',
-    '    cout &lt;&lt; a + b &lt;&lt; endl;',
-    '    <span class="c-kw">return</span> <span class="c-nm">0</span>;',
-    '}'
+    'print(<span class="c-nm">a</span> + <span class="c-nm">b</span>)'
   ].join('\n');
 
   function heroCard() {
@@ -1198,6 +561,19 @@ function normalizeOutput(text) {
   }
 
   /* ---------- cpp path ---------- */
+  function hintHtml(ch) {
+    return '<div class="wf-hintbox"><div class="wf-hintbox-head"><span class="wf-hintbox-title">' + esc(T('hintTitle')) + '</span>' +
+      '<span class="wf-hintbox-note">' + esc(T('hintNote')) + '</span></div>' +
+      '<code class="wf-hintbox-code" dir="ltr">' + esc(ch.marker) + '</code>' +
+      '<p class="wf-hintbox-text">' + esc(ch.hint[LANG]) + '</p></div>';
+  }
+
+  function answerHtml(ch) {
+    return '<div class="wf-answer"><div class="wf-answer-head"><span class="wf-answer-title">' + esc(T('correctAnswer')) + '</span>' +
+      '<span class="wf-pill is-help">' + esc(T('logTimeout')) + '</span></div>' +
+      '<pre class="wf-answer-code" dir="ltr">' + esc(ch.solution) + '</pre></div>';
+  }
+
   function viewCpp() {
     var ch = CH[CH_INDEX];
     var chips = CH.map(function (item, i) {
@@ -1211,6 +587,7 @@ function normalizeOutput(text) {
     var gutter = '';
     for (var i = 1; i <= lines; i++) gutter += '<span>' + i + '</span>';
     var total = ch.minutes * 60;
+    var timedOut = !!TIMED_OUT[CH_INDEX];
     return '<div class="wf-screen"><div class="wf-shell">' +
       '<header class="wf-screen-head"><div><span class="wf-eyebrow">' + esc(T('eyebrowCpp')) + '</span>' +
       '<h1>' + esc(T('cppTitle')) + '</h1><p>' + esc(T('cppLead')) + '</p></div></header>' +
@@ -1230,15 +607,17 @@ function normalizeOutput(text) {
             '<defs><linearGradient id="wf-grad" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#86efac"/><stop offset="100%" stop-color="#16a34a"/></linearGradient></defs></svg>' +
             '<span class="wf-timer-text" id="wf-timer-text" dir="ltr">' + clock(LEFT) + '</span></span></div>' +
           '<div class="wf-code"><div class="wf-gutter" id="wf-gutter">' + gutter + '</div>' +
-            '<textarea class="wf-code-area" id="wf-code" dir="ltr" spellcheck="false" aria-label="' + esc(T('editor')) + '" oninput="wfCode(this.value)" onscroll="wfSyncScroll(this)">' + esc(CODE) + '</textarea></div>' +
+            '<textarea class="wf-code-area" id="wf-code" dir="ltr" spellcheck="false" aria-label="' + esc(T('editor')) + '"' + (timedOut ? ' readonly' : '') + ' oninput="wfCode(this.value)" onscroll="wfSyncScroll(this)">' + esc(CODE) + '</textarea></div>' +
           '<div class="wf-run-row">' +
-            '<button type="button" class="wf-btn wf-btn-run" onclick="wfRun()">' + esc(T('run')) + '</button>' +
+            '<button type="button" class="wf-btn wf-btn-run" onclick="wfRun()"' + (timedOut ? ' disabled' : '') + '>' + esc(T('run')) + '</button>' +
             '<button type="button" class="wf-btn wf-btn-ghost" onclick="wfHelp()">' + esc(T('askHelp')) + '</button>' +
             '<button type="button" class="wf-btn wf-btn-quiet" onclick="wfReset()">' + esc(T('reset')) + '</button>' +
             (DEMO_MODE ? '<button type="button" class="wf-btn wf-btn-quiet" onclick="wfSolution()">' + esc(T('solution')) + '</button>' : '') +
           '</div>' +
           (HELP_SENT ? '<p class="wf-toast">' + esc(T('helpSent')) + '</p>' : '') +
-          '<p class="wf-timeup" id="wf-timeup">' + (LEFT === 0 ? esc(T('timeUp')) : '') + '</p>' +
+          '<p class="wf-timeup" id="wf-timeup">' + (timedOut ? esc(T('timeUp')) : '') + '</p>' +
+          '<div id="wf-hint-slot">' + (SHOW_HINT && !timedOut ? hintHtml(ch) : '') + '</div>' +
+          (timedOut ? answerHtml(ch) : '') +
         '</section>' +
       '</div>' +
       '<section class="wf-results"><div class="wf-results-head"><h2>' + esc(T('results')) + '</h2><span class="wf-engine">' + esc(T('judgeEngine')) + '</span></div>' +
@@ -1248,34 +627,55 @@ function normalizeOutput(text) {
 
   var JUDGE_AR = {
     'no code': 'لا يوجد كود',
-    'no main() function found': 'لم يُوجد main()',
-    'break/continue outside a loop': 'break أو continue خارج حلقة',
-    'a "{" is never closed': 'قوس { لم يُغلق',
-    'assigning to a whole array is not supported': 'إسناد مصفوفة كاملة غير مدعوم',
-    'calling a function is outside the supported subset': 'استدعاء الدوال خارج الجزء المدعوم من اللغة',
-    'cannot assign to this expression': 'لا يمكن الإسناد إلى هذا التعبير',
-    'division by zero': 'قسمة على صفر',
-    'do/while is outside the supported subset': 'حلقة do/while خارج الجزء المدعوم',
-    'indexing something that is not an array': 'فهرسة شيء ليس مصفوفة',
-    'member access is outside the supported subset': 'الوصول إلى أعضاء مثل v.push_back خارج الجزء المدعوم',
-    'pointers and references are outside the supported subset': 'المؤشرات والمراجع خارج الجزء المدعوم',
-    'reading a stream inside a condition is outside the supported subset': 'القراءة من cin داخل شرط خارج الجزء المدعوم',
-    'stream manipulators such as fixed and setprecision are outside the supported subset': 'محدِّدات cout مثل fixed وsetprecision خارج الجزء المدعوم',
-    'switch is outside the supported subset': 'switch خارج الجزء المدعوم',
-    'the program asked for more input than the test provides': 'البرنامج طلب مدخلات أكثر مما يوفره الاختبار',
-    'unsupported expression': 'تعبير غير مدعوم',
-    'unsupported statement': 'جملة غير مدعومة',
     'unterminated string literal': 'نص غير مغلق',
-    'the program ran too long and was stopped': 'البرنامج تجاوز الحد الزمني فأُوقف'
+    'unexpected indent': 'إزاحة غير متوقعة في أول السطر',
+    'this line is indented to a level no block opened': 'إزاحة هذا السطر لا تطابق أي كتلة مفتوحة',
+    'expected a new line after ":"': 'بعد النقطتين يجب أن يبدأ سطر جديد',
+    'expected an indented block': 'بعد النقطتين يجب أن تكون الكتلة مُزاحة',
+    'def is outside the supported subset; keep the program at the top level': 'تعريف الدوال (def) خارج الجزء المدعوم؛ اكتب البرنامج في المستوى الأول',
+    'class is outside the supported subset': 'الكلاسات خارج الجزء المدعوم',
+    'import is outside the supported subset': 'الاستيراد (import) خارج الجزء المدعوم',
+    'lambda is outside the supported subset': 'lambda خارج الجزء المدعوم',
+    'try/except is outside the supported subset': 'try/except خارج الجزء المدعوم',
+    'with is outside the supported subset': 'with خارج الجزء المدعوم',
+    'return is outside the supported subset; keep the program at the top level': 'return خارج الجزء المدعوم؛ اكتب البرنامج في المستوى الأول',
+    'tuples are outside the supported subset': 'الصفوف (tuples) خارج الجزء المدعوم',
+    'dicts and sets are outside the supported subset': 'القواميس والمجموعات خارج الجزء المدعوم',
+    'keyword arguments are outside the supported subset': 'المعاملات المسماة (name=value) خارج الجزء المدعوم',
+    'chained comparisons are outside the supported subset': 'المقارنات المتسلسلة خارج الجزء المدعوم',
+    'member access is outside the supported subset; only method calls such as .split() are allowed': 'الوصول إلى الأعضاء خارج الجزء المدعوم؛ يُسمح فقط باستدعاء دوال مثل split()',
+    'the program asked for more input than the test provides': 'البرنامج طلب مدخلات أكثر مما يوفره الاختبار',
+    'the program ran too long and was stopped': 'البرنامج تجاوز الحد الزمني فأُوقف',
+    'break outside a loop': 'break خارج حلقة',
+    'continue outside a loop': 'continue خارج حلقة',
+    'division by zero': 'قسمة على صفر',
+    'cannot assign to this expression': 'لا يمكن الإسناد إلى هذا التعبير',
+    'unsupported expression': 'تعبير غير مدعوم',
+    'unsupported statement': 'جملة غير مدعومة'
   };
 
   function judgeText(message) {
-    if (LANG !== 'ar') return message;
-    return JUDGE_AR[String(message || '').trim()] || message;
+    var text = String(message || '').trim();
+    if (LANG !== 'ar') return text;
+    if (JUDGE_AR[text]) return JUDGE_AR[text];
+    var m = /^name "(.+)" is not defined$/.exec(text);
+    if (m) return 'الاسم ' + m[1] + ' غير معرّف؛ عرّفه قبل استخدامه';
+    m = /^(.+)\(\) is not a supported function$/.exec(text);
+    if (m) return 'الدالة ' + m[1] + '() غير مدعومة هنا';
+    m = /^index (.+) is outside the (list|text)$/.exec(text);
+    if (m) return 'الفهرس ' + m[1] + ' خارج حدود ' + (m[2] === 'list' ? 'القائمة' : 'النص');
+    m = /^int\(\) cannot read "(.+)" as a whole number$/.exec(text);
+    if (m) return 'الدالة int() لا تقرأ "' + m[1] + '" كعدد صحيح';
+    m = /^a for loop needs (.+), not (.+)$/.exec(text);
+    if (m) return 'الحلقة for تحتاج range() أو قائمة أو نصًا';
+    return text;
   }
 
   function resultsHtml() {
     if (!OUTCOMES) {
+      if (TIMED_OUT[CH_INDEX]) {
+        return '<div class="wf-callout"><strong>' + esc(T('timeUpTitle')) + '</strong><p>' + esc(T('timeUpNoScore')) + '</p></div>';
+      }
       return '<div class="wf-results-empty"><span class="wf-results-empty-icon">▶</span><p>' + esc(T('notRun')) + '</p></div>';
     }
     var passed = OUTCOMES.filter(function (o) { return o.pass; }).length;
@@ -1287,7 +687,7 @@ function normalizeOutput(text) {
       var kind = blocked.status === 'timeout' ? T('judgeTimeout') : blocked.status === 'runtime' ? T('judgeRuntime') : T('judgeUnsupported');
       html += '<div class="wf-callout"><strong>' + esc(kind) + '</strong><p>' + esc(judgeText(blocked.message)) + (blocked.line ? ' · ' + esc(T('judgeLine')) + ' ' + blocked.line : '') + '</p>' +
         '<p class="wf-callout-hint">' + esc(T('judgeHint')) + '</p>' +
-        '<a class="wf-link" href="https://www.onlinegdb.com/online_c++_compiler" target="_blank" rel="noreferrer noopener">' + esc(T('runInCompiler')) + '</a>' +
+        '<a class="wf-link" href="https://www.onlinegdb.com/online_python_compiler" target="_blank" rel="noreferrer noopener">' + esc(T('runInCompiler')) + '</a>' +
         '<span class="wf-callout-note">' + esc(T('runInCompilerHint')) + '</span></div>';
     }
     html += '<ul class="wf-test-list">' + OUTCOMES.map(function (item, index) {
@@ -1436,6 +836,8 @@ function normalizeOutput(text) {
       var time = String(row[0] || '');
       var pill = item.kind === 'help'
         ? '<span class="wf-pill is-help">' + esc(T('logHelp')) + '</span>'
+        : String(row[8] || '') === 'timeout'
+        ? '<span class="wf-pill is-help">' + esc(T('logTimeout')) + '</span>'
         : '<span class="wf-pill ' + (ratio(row) >= 1 ? 'is-pass' : 'is-fail') + '" dir="ltr">' + esc((Number(row[4]) || 0) + '/' + (Number(row[5]) || 0)) + '</span>';
       return '<div class="wf-row' + (item.kind === 'help' ? ' is-help' : '') + '">' +
         '<span class="wf-log-student" data-label="' + esc(T('logStudent')) + '">' + esc(row[1] || T('anonymous')) + '</span>' +
@@ -1559,10 +961,11 @@ function normalizeOutput(text) {
   window.wfNameCommit = function () { if (VIEW === 'home' || VIEW === 'progress') render(); };
   window.wfChallenge = function (index) {
     CH_INDEX = index;
-    CODE = CH[index].starter;
+    CODE = TIMED_OUT[index] ? CH[index].solution : CH[index].starter;
     OUTCOMES = null;
     HELP_SENT = false;
-    LEFT = CH[index].minutes * 60;
+    SHOW_HINT = false;
+    LEFT = TIMED_OUT[index] ? 0 : CH[index].minutes * 60;
     render();
     startTimer();
   };
@@ -1580,24 +983,28 @@ function normalizeOutput(text) {
     var gutter = el('wf-gutter');
     if (gutter) gutter.scrollTop = area.scrollTop;
   };
-  window.wfReset = function () { CODE = CH[CH_INDEX].starter; OUTCOMES = null; render(); };
-  window.wfSolution = function () { CODE = CH[CH_INDEX].solution; OUTCOMES = null; render(); };
+  window.wfReset = function () { CODE = TIMED_OUT[CH_INDEX] ? CH[CH_INDEX].solution : CH[CH_INDEX].starter; OUTCOMES = null; SHOW_HINT = false; render(); };
+  window.wfSolution = function () { CODE = CH[CH_INDEX].solution; OUTCOMES = null; SHOW_HINT = false; render(); };
   window.wfRun = function () {
     var ch = CH[CH_INDEX];
+    if (TIMED_OUT[CH_INDEX]) return;
     OUTCOMES = ch.tests.map(function (test) {
-      var result = runCpp(CODE, test.input);
-      var actual = normalizeOutput(result.output);
+      var result = WFPy.run(CODE, test.input);
+      var actual = WFPy.normalize(result.output);
       return {
         input: test.input,
         expected: test.expected,
         actual: actual,
         status: result.status,
-        pass: result.status === 'ok' && actual === normalizeOutput(test.expected),
+        pass: result.status === 'ok' && actual === WFPy.normalize(test.expected),
         line: result.line,
         message: result.message
       };
     });
     var passed = OUTCOMES.filter(function (o) { return o.pass; }).length;
+    SHOW_HINT = passed < ch.tests.length;
+    var slot = el('wf-hint-slot');
+    if (slot) slot.innerHTML = SHOW_HINT ? hintHtml(ch) : '';
     var box = el('wf-results');
     if (box) box.innerHTML = resultsHtml();
     saveAttempt({
