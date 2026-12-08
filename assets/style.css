@@ -2161,3 +2161,5 @@ html[dir='ltr'] .wf-footer-link:hover { transform: translateX(2px); }
   overflow-x: auto;
 }
 .wf-answer-note { margin: 9px 0 0; font-size: 12.5px; line-height: 1.65; color: var(--ink-3); }
+.wf-answer-foot { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 11px; }
+.wf-answer-foot .wf-answer-note { margin: 0; }
