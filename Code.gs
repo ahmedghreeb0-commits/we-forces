@@ -20,7 +20,7 @@ var SHEET_TASKS = 'المهام';
 var SHEET_SETTINGS = 'الإعدادات';
 
 var HEADERS = {};
-HEADERS[SHEET_ATTEMPTS] = ['التاريخ والوقت', 'الطالب', 'المسار', 'العنصر', 'نجح', 'الإجمالي', 'المدة (ثانية)', 'مقتطف الكود'];
+HEADERS[SHEET_ATTEMPTS] = ['التاريخ والوقت', 'الطالب', 'المسار', 'العنصر', 'نجح', 'الإجمالي', 'المدة (ثانية)', 'مقتطف الكود', 'الحالة'];
 HEADERS[SHEET_HELP] = ['التاريخ والوقت', 'الطالب', 'المسار', 'العنصر', 'ملاحظة'];
 HEADERS[SHEET_STUDENTS] = ['الطالب', 'أول ظهور', 'آخر ظهور', 'عدد المحاولات', 'أفضل نتيجة'];
 HEADERS[SHEET_TASKS] = ['المسار', 'الرقم', 'العنوان', 'الدقائق', 'عدد الاختبارات', 'مفعّل'];
@@ -111,6 +111,16 @@ function sheet_(name) {
       head.setFontWeight('bold').setBackground('#1B1F3B').setFontColor('#FFFFFF');
       head.setHorizontalAlignment('center').setVerticalAlignment('middle');
       sh.setFrozenRows(1);
+    }
+  } else if ((HEADERS[name] || []).length) {
+    /* عمود جديد يُضاف لورقة قديمة: نكتب عنوانه فقط إن كان رأس الجدول أقصر. */
+    var full = HEADERS[name];
+    var have = sh.getLastColumn();
+    if (have < full.length) {
+      var extra = sh.getRange(1, have + 1, 1, full.length - have);
+      extra.setValues([full.slice(have)]);
+      extra.setFontWeight('bold').setBackground('#1B1F3B').setFontColor('#FFFFFF');
+      extra.setHorizontalAlignment('center').setVerticalAlignment('middle');
     }
   }
   try { sh.setRightToLeft(true); } catch (e) { /* بعض النسخ لا تدعم الخاصية */ }
@@ -257,7 +267,7 @@ function saveAttempt(data) {
     var stamp = nowStamp_();
 
     var sh = sheet_(SHEET_ATTEMPTS);
-    sh.appendRow([stamp, student, path, item, passed, total, seconds, clean_(data.code, 300)]);
+    sh.appendRow([stamp, student, path, item, passed, total, seconds, clean_(data.code, 300), clean_(data.status, 20)]);
     touchStudent_(student, stamp, passed, total);
     gate.commit();
     return { ok: true, stamp: stamp, row: sh.getLastRow() };
