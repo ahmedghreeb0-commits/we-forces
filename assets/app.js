@@ -571,7 +571,9 @@
   function answerHtml(ch) {
     return '<div class="wf-answer"><div class="wf-answer-head"><span class="wf-answer-title">' + esc(T('correctAnswer')) + '</span>' +
       '<span class="wf-pill is-help">' + esc(T('logTimeout')) + '</span></div>' +
-      '<pre class="wf-answer-code" dir="ltr">' + esc(ch.solution) + '</pre></div>';
+      '<pre class="wf-answer-code" dir="ltr">' + esc(ch.solution) + '</pre>' +
+      '<div class="wf-answer-foot"><button type="button" class="wf-btn wf-btn-solid" onclick="wfNewAttempt()">' + esc(T('newAttempt')) + '</button>' +
+      '<span class="wf-answer-note">' + esc(T('newAttemptNote')) + '</span></div></div>';
   }
 
   function viewCpp() {
@@ -982,6 +984,15 @@
   window.wfSyncScroll = function (area) {
     var gutter = el('wf-gutter');
     if (gutter) gutter.scrollTop = area.scrollTop;
+  };
+  window.wfNewAttempt = function () {
+    TIMED_OUT[CH_INDEX] = false;
+    CODE = CH[CH_INDEX].starter;
+    OUTCOMES = null;
+    SHOW_HINT = false;
+    LEFT = CH[CH_INDEX].minutes * 60;
+    render();
+    startTimer();
   };
   window.wfReset = function () { CODE = TIMED_OUT[CH_INDEX] ? CH[CH_INDEX].solution : CH[CH_INDEX].starter; OUTCOMES = null; SHOW_HINT = false; render(); };
   window.wfSolution = function () { CODE = CH[CH_INDEX].solution; OUTCOMES = null; SHOW_HINT = false; render(); };
